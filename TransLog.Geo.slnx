@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Geo.Web/Geo.Web.csproj" />
+  <Project Path="Geo.Tests/Geo.Tests.csproj" />
+</Solution>

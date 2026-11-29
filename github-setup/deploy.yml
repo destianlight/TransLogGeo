@@ -1,0 +1,87 @@
+# Create this file on GitHub as:  .github/workflows/deploy.yml
+# It only runs when you ask: Actions tab > Deploy > Run workflow.
+#
+# Repository secrets (Settings > Secrets and variables > Actions):
+#   FTP_USER          the Plesk FTP user name
+#   FTP_PASSWORD      the Plesk FTP password
+#   FTP_DIR           the site's folder on the FTP server (optional, default /httpdocs)
+#   DB_CONNECTION     the full SQL Server connection string of the Geo database
+#   GEO_API_KEY       the key TransLog sends in X-Api-Key (long and random)
+#   GEO_ADMIN_KEY     the key for the /import page (long and random, not the same)
+#   GEO_GITHUB_TOKEN  optional: fine-grained token, this repository only, Actions: Read and write
+#
+# Files already on the server that are not in the build (App_Data/) are never deleted.
+
+name: Deploy
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # Self-contained: runs on the server even if .NET 10 is not installed there.
+      - name: Publish for Windows
+        run: >
+          dotnet publish Geo.Web/Geo.Web.csproj
+          --configuration Release
+          --runtime win-x64
+          --self-contained true
+          --output publish
+
+      # Keys and the connection string only exist on the server, never in the repository.
+      - name: Write appsettings.Production.json
+        env:
+          DB_CONNECTION: ${{ secrets.DB_CONNECTION }}
+          GEO_API_KEY: ${{ secrets.GEO_API_KEY }}
+          GEO_ADMIN_KEY: ${{ secrets.GEO_ADMIN_KEY }}
+          GEO_GITHUB_TOKEN: ${{ secrets.GEO_GITHUB_TOKEN }}
+        run: |
+          for v in DB_CONNECTION GEO_API_KEY GEO_ADMIN_KEY; do
+            if [ -z "${!v}" ]; then echo "::error::Secret $v is not set."; exit 1; fi
+          done
+          if [ -z "$GEO_GITHUB_TOKEN" ]; then echo "::notice::GEO_GITHUB_TOKEN is not set: new data is only imported after you run Build places data by hand."; fi
+          jq -n --arg cs "$DB_CONNECTION" --arg api "$GEO_API_KEY" --arg admin "$GEO_ADMIN_KEY" --arg gh "$GEO_GITHUB_TOKEN" --arg repo "${{ github.repository }}" \
+            '{ConnectionStrings: {Default: $cs}, Geo: {ApiKey: $api, AdminKey: $admin, GitHubToken: $gh, GitHubRepo: $repo, DataUrl: ("https://github.com/" + $repo + "/releases/download/places-data/")}}' \
+            > publish/appsettings.Production.json
+
+      - name: Install lftp
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lftp
+
+      # app_offline.htm stops the site so its files can be replaced, then it is removed.
+      - name: Upload
+        env:
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_DIR: ${{ secrets.FTP_DIR }}
+        run: |
+          if [ -z "$FTP_USER" ] || [ -z "$FTP_PASSWORD" ]; then echo "::error::Secrets FTP_USER and FTP_PASSWORD must be set."; exit 1; fi
+          dir="${FTP_DIR:-/httpdocs}"
+          echo "Uploading to $dir"
+          echo '<!doctype html><title>TransLog Geo</title><p>TransLog Geo is being updated. Try again in a minute.</p>' > app_offline.htm
+          lftp -u "$FTP_USER","$FTP_PASSWORD" 69.10.38.62 <<EOF
+          set ftp:ssl-allow yes
+          set ssl:verify-certificate no
+          set ftp:passive-mode yes
+          set net:max-retries 3
+          set net:timeout 30
+          put app_offline.htm -o $dir/app_offline.htm
+          mirror --reverse --parallel=4 --verbose=1 publish $dir
+          rm $dir/app_offline.htm
+          bye
+          EOF
+
+      - name: Check the site answers
+        run: |
+          sleep 15
+          body=$(curl -s --max-time 60 https://trans-log-geo.duckdns.org/status || true)
+          echo "Status: $body"
+          if ! echo "$body" | grep -q '"ok":true'; then echo "::warning::/status did not answer ok. Check Plesk > Logs."; fi

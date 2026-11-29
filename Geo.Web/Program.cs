@@ -1,0 +1,100 @@
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Extensions.Options;
+using TransLog.Geo;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.Configure<GeoOptions>(builder.Configuration.GetSection("Geo"));
+builder.Services.PostConfigure<GeoOptions>(o =>
+{
+    if (string.IsNullOrWhiteSpace(o.FilesRoot))
+        o.FilesRoot = Path.Combine(builder.Environment.ContentRootPath, "App_Data", "import");
+});
+
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<Db>();
+builder.Services.AddSingleton<Schema>();
+builder.Services.AddSingleton<Importer>();
+builder.Services.AddSingleton<Lookup>();
+builder.Services.AddHttpClient<IPlacesSource, HttpPlacesSource>(c =>
+{
+    c.Timeout = TimeSpan.FromMinutes(10);
+    c.DefaultRequestHeaders.UserAgent.ParseAdd("TransLog.Geo/1.0");
+});
+builder.Services.AddHttpClient<IWorkflowDispatcher, GitHubDispatcher>(c =>
+{
+    c.Timeout = TimeSpan.FromSeconds(30);
+    c.DefaultRequestHeaders.UserAgent.ParseAdd("TransLog.Geo/1.0");
+});
+builder.Services.AddHostedService<GeoWorker>();
+
+var app = builder.Build();
+
+app.MapGet("/", () => Results.Text(
+    "TransLog Geo: address lookup for TransLog.\nData © OpenStreetMap contributors, ODbL 1.0.\n",
+    "text/plain; charset=utf-8"));
+
+// Public: no secrets, used by Deploy's check and the import page.
+app.MapGet("/status", async (Importer importer, CancellationToken ct) =>
+    Results.Json(await importer.StatusAsync(ct)));
+
+// GET /reverse?lat=-22.8947&lon=30.5304 with header X-Api-Key.
+app.MapGet("/reverse", async (HttpRequest request, Lookup lookup, IOptions<GeoOptions> options, CancellationToken ct) =>
+{
+    var key = options.Value.ApiKey;
+    if (string.IsNullOrWhiteSpace(key))
+        return Results.Json(new { error = "The API key is not set on the server." }, statusCode: 503);
+    if (!Keys.Match(request.Headers["X-Api-Key"].ToString(), key))
+        return Results.Json(new { error = "Missing or wrong API key." }, statusCode: 401);
+    if (!Coord.TryParse(request.Query["lat"].ToString(), 90, out var lat) || !Coord.TryParse(request.Query["lon"].ToString(), 180, out var lon))
+        return Results.Json(new { error = "Give lat and lon in decimal degrees, for example lat=-22.8947&lon=30.5304." }, statusCode: 400);
+
+    var result = await lookup.ReverseAsync(lat, lon, ct);
+    return result is null
+        ? Results.Json(new { error = "No places data has been imported yet." }, statusCode: 503)
+        : Results.Json(result);
+});
+
+app.MapGet("/import", () => Results.Content(ImportPage.Html, "text/html; charset=utf-8"));
+
+// The import page's buttons: check, start, github, cancel. Header X-Admin-Key.
+app.MapPost("/import/{what}", async (string what, HttpRequest request, Importer importer, IOptions<GeoOptions> options, CancellationToken ct) =>
+{
+    var key = options.Value.AdminKey;
+    if (string.IsNullOrWhiteSpace(key))
+        return Results.Json(new { ok = false, note = "The admin key is not set on the server." }, statusCode: 503);
+    if (!Keys.Match(request.Headers["X-Admin-Key"].ToString(), key))
+        return Results.Json(new { ok = false, note = "Wrong admin key." }, statusCode: 401);
+
+    try
+    {
+        string? note = what switch
+        {
+            "check" => await importer.CheckAsync("manual check", ct),
+            "start" => await importer.StartAsync("manual", ct),
+            "github" => await importer.DispatchNowAsync(ct),
+            "cancel" => await importer.CancelAsync(ct),
+            _ => null,
+        };
+        return note is null ? Results.NotFound() : Results.Json(new { ok = true, note });
+    }
+    catch (HttpRequestException e)
+    {
+        return Results.Json(new { ok = false, note = e.Message }, statusCode: 502);
+    }
+});
+
+app.Run();
+
+/// <summary>Compares keys in constant time.</summary>
+public static class Keys
+{
+    public static bool Match(string? given, string expected)
+    {
+        if (string.IsNullOrEmpty(given) || string.IsNullOrEmpty(expected)) return false;
+        return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(expected));
+    }
+}
+
+public partial class Program { }

@@ -1,0 +1,8 @@
+bin/
+obj/
+publish/
+work/
+out/
+App_Data/
+*.user
+.vs/

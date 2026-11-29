@@ -1,0 +1,24 @@
+# Create this file on GitHub as:  .github/workflows/build.yml
+# It only runs when you ask: Actions tab > Build > Run workflow (Apply zip starts it too).
+
+name: Build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore
+        run: dotnet restore TransLog.Geo.slnx
+
+      - name: Build
+        run: dotnet build TransLog.Geo.slnx --configuration Release --no-restore

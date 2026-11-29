@@ -36,8 +36,27 @@ app.MapGet("/", () => Results.Text(
     "text/plain; charset=utf-8"));
 
 // Public: no secrets, used by Deploy's check and the import page.
-app.MapGet("/status", async (Importer importer, CancellationToken ct) =>
-    Results.Json(await importer.StatusAsync(ct)));
+app.MapGet("/status", async (HttpRequest request, Importer importer, IOptions<GeoOptions> options, CancellationToken ct) =>
+{
+    try
+    {
+        return Results.Json(await importer.StatusAsync(ct));
+    }
+    catch (Exception e) when (!ct.IsCancellationRequested)
+    {
+        // The real message only goes to someone with the admin key (header, or ?key= when opened in a browser).
+        var given = request.Headers["X-Admin-Key"].ToString();
+        if (given.Length == 0) given = request.Query["key"].ToString();
+        var admin = Keys.Match(given, options.Value.AdminKey);
+        return Results.Json(new
+        {
+            ok = false,
+            error = admin
+                ? $"{e.GetType().Name}: {e.Message}"
+                : "The database could not be read. Open /import, type the admin key, and the message shows there.",
+        }, statusCode: 503);
+    }
+});
 
 // GET /reverse?lat=-22.8947&lon=30.5304 with header X-Api-Key.
 app.MapGet("/reverse", async (HttpRequest request, Lookup lookup, IOptions<GeoOptions> options, CancellationToken ct) =>

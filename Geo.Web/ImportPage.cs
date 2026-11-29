@@ -60,7 +60,9 @@ public static class ImportPage
         const n = x => (x ?? 0).toLocaleString('en-ZA');
         async function refresh(){
           try{
-            const s = await (await fetch('/status', {cache:'no-store'})).json();
+            const r = await fetch('/status', {cache:'no-store', headers:{'X-Admin-Key': $('key').value}});
+            const s = await r.json();
+            if (s.ok === false){ $('note').textContent = s.error || ('HTTP ' + r.status); return; }
             dl($('data'), [['Data date', s.dataDate || 'none yet'], ['Region', s.region], ['Roads', n(s.roads)], ['Places', n(s.places)],
               ['Areas', n(s.areas)], ['Imported', when(s.importedAt)], ['Last check', when(s.lastCheckAt)], ['Check said', s.lastCheckNote],
               ['Asked GitHub', when(s.lastDispatchAt)]]);

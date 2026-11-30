@@ -5,10 +5,25 @@ namespace TransLog.Geo;
 /// <summary>Opens connections to the Geo database (ConnectionStrings:Default).</summary>
 public sealed class Db(IConfiguration config)
 {
-    public string ConnectionString =>
-        config.GetConnectionString("Default") is { Length: > 0 } cs
-            ? cs
+    private string? _connectionString;
+
+    /// <summary>
+    /// The connection string, with one connection kept open in the pool on the live site (the worker is on):
+    /// after a quiet spell the first lookup then does not pay for a new login. Tests keep the string as it is,
+    /// so a test database can still be dropped.
+    /// </summary>
+    public string ConnectionString => _connectionString ??= Build();
+
+    private string Build()
+    {
+        var cs = config.GetConnectionString("Default") is { Length: > 0 } s
+            ? s
             : throw new InvalidOperationException("ConnectionStrings:Default is not set.");
+        if (!config.GetValue("Geo:WorkerEnabled", true)) return cs;
+        var b = new SqlConnectionStringBuilder(cs);
+        if (b.MinPoolSize == 0) b.MinPoolSize = 1;
+        return b.ConnectionString;
+    }
 
     public async Task<SqlConnection> OpenAsync(CancellationToken ct = default)
     {

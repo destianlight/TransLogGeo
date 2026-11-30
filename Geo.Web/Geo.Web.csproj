@@ -8,6 +8,14 @@
     <AssemblyName>TransLog.Geo</AssemblyName>
     <!-- Keep false like TransLog: SqlClient and culture data. -->
     <InvariantGlobalization>false</InvariantGlobalization>
+
+    <!-- Production start-up: no background GC thread to start, no tier-0 profiling overhead,
+         no language folders for SqlClient (fewer files to upload and to read from disk). -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>false</TieredPGO>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
 
   <ItemGroup>

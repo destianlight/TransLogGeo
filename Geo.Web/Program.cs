@@ -27,6 +27,7 @@ builder.Services.AddHttpClient<IWorkflowDispatcher, GitHubDispatcher>(c =>
     c.Timeout = TimeSpan.FromSeconds(30);
     c.DefaultRequestHeaders.UserAgent.ParseAdd("TransLog.Geo/1.0");
 });
+builder.Services.AddHostedService<WarmUp>();
 builder.Services.AddHostedService<GeoWorker>();
 
 var app = builder.Build();

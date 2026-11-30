@@ -22,19 +22,21 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
 
       # Self-contained: runs on the server even if .NET 10 is not installed there.
+      # ReadyToRun: the app and SqlClient are pre-compiled, so the first request after a restart does not wait for the JIT.
       - name: Publish for Windows
         run: >
           dotnet publish Geo.Web/Geo.Web.csproj
           --configuration Release
           --runtime win-x64
           --self-contained true
+          -p:PublishReadyToRun=true
           --output publish
 
       # Keys and the connection string only exist on the server, never in the repository.

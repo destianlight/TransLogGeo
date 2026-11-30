@@ -78,7 +78,7 @@ app.MapGet("/reverse", async (HttpRequest request, Lookup lookup, IOptions<GeoOp
 app.MapGet("/import", () => Results.Content(ImportPage.Html, "text/html; charset=utf-8"));
 
 // The import page's buttons: check, start, github, cancel. Header X-Admin-Key.
-app.MapPost("/import/{what}", async (string what, HttpRequest request, Importer importer, IOptions<GeoOptions> options, CancellationToken ct) =>
+app.MapPost("/import/{what}", async (string what, HttpRequest request, Importer importer, Lookup lookup, IOptions<GeoOptions> options, CancellationToken ct) =>
 {
     var key = options.Value.AdminKey;
     if (string.IsNullOrWhiteSpace(key))
@@ -88,6 +88,22 @@ app.MapPost("/import/{what}", async (string what, HttpRequest request, Importer 
 
     try
     {
+        // "Try a point" on the import page: the same lookup as /reverse, opened with the admin key.
+        if (what == "try")
+        {
+            if (!Coord.TryParse(request.Query["lat"].ToString(), 90, out var lat) || !Coord.TryParse(request.Query["lon"].ToString(), 180, out var lon))
+                return Results.Json(new { ok = false, note = "Give the point as lat,lon, for example -22.894700,30.530412." }, statusCode: 400);
+            var found = await lookup.ReverseAsync(lat, lon, ct);
+            if (found is null)
+                return Results.Json(new { ok = false, note = "No places data has been imported yet." }, statusCode: 503);
+            return Results.Json(new
+            {
+                ok = true,
+                note = found.Found ? found.Address : "Nothing found here (outside the data).",
+                result = found,
+            });
+        }
+
         string? note = what switch
         {
             "check" => await importer.CheckAsync("manual check", ct),
@@ -101,6 +117,11 @@ app.MapPost("/import/{what}", async (string what, HttpRequest request, Importer 
     catch (HttpRequestException e)
     {
         return Results.Json(new { ok = false, note = e.Message }, statusCode: 502);
+    }
+    catch (Exception e) when (!ct.IsCancellationRequested)
+    {
+        // Only reached with the admin key, so the real message is fine to show.
+        return Results.Json(new { ok = false, note = $"{e.GetType().Name}: {e.Message}" }, statusCode: 500);
     }
 });
 

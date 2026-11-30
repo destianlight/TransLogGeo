@@ -37,6 +37,12 @@ public static class ImportPage
         </div>
         <div id="note"></div>
         <div class="card">
+          <label for="pt">Try a point</label>
+          <input id="pt" value="-22.894700,30.530412" placeholder="lat,lon or a Google Maps link" autocapitalize="off" autocorrect="off">
+          <div class="row"><button data-a="try">Look up address</button></div>
+          <dl id="res" style="margin-top:10px"></dl>
+        </div>
+        <div class="card">
           <dl id="data"></dl>
         </div>
         <div class="card" id="jobCard" hidden>
@@ -82,11 +88,23 @@ public static class ImportPage
           const a = b.dataset.a;
           if (a === 'cancel' && !b.dataset.sure){ b.dataset.sure = '1'; b.textContent = 'Tap again to cancel'; return; }
           delete b.dataset.sure; if (a === 'cancel') b.textContent = 'Cancel import';
+          let url = '/import/' + a;
+          if (a === 'try'){
+            const m = $('pt').value.match(/(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)/);
+            if (!m){ $('note').textContent = 'Type the point as lat,lon.'; return; }
+            url += '?lat=' + m[1] + '&lon=' + m[2];
+          }
           b.disabled = true; $('note').textContent = '…';
           try{
-            const r = await fetch('/import/' + a, {method:'POST', headers:{'X-Admin-Key': $('key').value}});
+            const r = await fetch(url, {method:'POST', headers:{'X-Admin-Key': $('key').value}});
             const j = await r.json().catch(() => ({note: 'HTTP ' + r.status}));
             $('note').textContent = j.note || ('HTTP ' + r.status);
+            if (a === 'try'){
+              const x = j.result;
+              dl($('res'), x ? [['Address', x.address], ['Road', x.road ? `${x.road} (${x.roadType}, ${x.roadMetres} m away)` : 'none within 1 km'],
+                ['Place', x.place ? `${x.place}, ${x.placeKm} km` : ''], ['Municipality', x.municipality], ['District', x.district], ['Province', x.province],
+                ['Approximate', x.approximate ? 'yes' : 'no'], ['Data date', x.dataDate]] : []);
+            }
           }catch(e){ $('note').textContent = e.message; }
           b.disabled = false; refresh();
         }));

@@ -301,3 +301,38 @@ public class GitHubTests(TestApp app) : IClassFixture<TestApp>
         Assert.Equal(3, app.Dispatcher.Calls);
     }
 }
+
+public class TryPointTests(TestApp app) : IClassFixture<TestApp>
+{
+    private HttpClient Admin(string key = TestApp.AdminKey)
+    {
+        var c = app.CreateClient();
+        c.DefaultRequestHeaders.Add("X-Admin-Key", key);
+        return c;
+    }
+
+    [Fact]
+    public async Task Try_a_point_needs_the_admin_key_and_gives_the_address()
+    {
+        Assert.Equal(HttpStatusCode.Unauthorized, (await app.CreateClient().PostAsync("/import/try?lat=-22.8947&lon=30.5304", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Admin("wrong").PostAsync("/import/try?lat=-22.8947&lon=30.5304", null)).StatusCode);
+        // The API key is not the admin key.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Admin(TestApp.ApiKey).PostAsync("/import/try?lat=-22.8947&lon=30.5304", null)).StatusCode);
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await Admin().PostAsync("/import/try?lat=abc&lon=30.5", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await Admin().PostAsync("/import/try?lat=-22.8947&lon=30.5304", null)).StatusCode);
+
+        TestData.Load(app.Source);
+        await app.Importer.StartAsync("test", CancellationToken.None);
+        await app.RunAllAsync();
+
+        var ok = await Admin().PostAsync("/import/try?lat=-22.894700&lon=30.530412", null);
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        var j = await J.Read(ok);
+        Assert.Equal("P277/1, near Vondwe, Thulamela, Limpopo", j.Str("note"));
+        Assert.Equal("Thulamela Local Municipality", j.GetProperty("result").Str("municipality"));
+
+        var none = await J.Read(await Admin().PostAsync("/import/try?lat=-35&lon=20", null));
+        Assert.Contains("Nothing found", none.Str("note"));
+    }
+}

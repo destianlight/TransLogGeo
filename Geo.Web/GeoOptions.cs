@@ -10,7 +10,7 @@ public sealed class GeoOptions
     public string AdminKey { get; set; } = "";
 
     /// <summary>Where info.json and the three CSV files are downloaded from (the places-data release).</summary>
-    public string DataUrl { get; set; } = "https://github.com/destianlight/TransLog.Geo/releases/download/places-data/";
+    public string DataUrl { get; set; } = "https://github.com/destianlight/TransLogGeo/releases/download/places-data/";
 
     /// <summary>Folder for downloaded files during an import. Empty = App_Data/import in the app folder.</summary>
     public string FilesRoot { get; set; } = "";
@@ -35,7 +35,7 @@ public sealed class GeoOptions
 
     /// <summary>Optional fine-grained token (this repository only, Actions: read and write).</summary>
     public string GitHubToken { get; set; } = "";
-    public string GitHubRepo { get; set; } = "destianlight/TransLog.Geo";
+    public string GitHubRepo { get; set; } = "destianlight/TransLogGeo";
     public string GitHubWorkflow { get; set; } = "places-data.yml";
     public string GitHubRef { get; set; } = "main";
 

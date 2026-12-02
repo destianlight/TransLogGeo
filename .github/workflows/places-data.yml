@@ -48,8 +48,8 @@ jobs:
           mkdir -p work
           name=$(basename "${{ inputs.region }}")-latest.osm.pbf
           url="https://download.geofabrik.de/${{ inputs.region }}-latest.osm.pbf"
-          curl -fL --retry 3 -o "work/$name" "$url"
-          curl -fL --retry 3 -o "work/$name.md5" "$url.md5"
+          curl -fL --retry 6 --retry-delay 20 --retry-all-errors --connect-timeout 30 -o "work/$name" "$url"
+          curl -fL --retry 6 --retry-delay 20 --retry-all-errors --connect-timeout 30 -o "work/$name.md5" "$url.md5"
           (cd work && md5sum -c "$name.md5")
           echo "PBF=work/$name" >> "$GITHUB_ENV"
           ls -la work

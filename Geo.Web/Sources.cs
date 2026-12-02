@@ -7,9 +7,12 @@ using Microsoft.Extensions.Options;
 namespace TransLog.Geo;
 
 /// <summary>info.json of the places-data release.</summary>
-public sealed record PlacesInfo(DateTime DataDateUtc, string Region, int Roads, int Places, int Areas)
+public sealed record PlacesInfo(DateTime DataDateUtc, string Region, int Roads, int Places, int Areas, int Pois = 0)
 {
     public static readonly string[] DataFiles = ["roads.csv.gz", "places.csv.gz", "areas.csv.gz"];
+
+    /// <summary>Points of interest; only in releases built after fuel stations were added, so it is downloaded when Pois &gt; 0.</summary>
+    public const string PoisFile = "pois.csv.gz";
 
     public static PlacesInfo Parse(string json)
     {
@@ -24,7 +27,7 @@ public sealed record PlacesInfo(DateTime DataDateUtc, string Region, int Roads, 
         if (string.IsNullOrWhiteSpace(date)) date = Text("built_at");
         if (!DateTimeOffset.TryParse(date, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var when))
             throw new InvalidDataException("info.json has no data_date.");
-        return new PlacesInfo(when.UtcDateTime, Text("region"), Count("roads"), Count("places"), Count("areas"));
+        return new PlacesInfo(when.UtcDateTime, Text("region"), Count("roads"), Count("places"), Count("areas"), Count("pois"));
     }
 }
 

@@ -86,6 +86,8 @@ public sealed class Schema(Db db)
             UpdatedAt datetime2 NOT NULL,
             FinishedAt datetime2 NULL,
             Error nvarchar(2000) NULL);
+        IF COL_LENGTH(N'dbo.GeoState', N'Pois') IS NULL ALTER TABLE dbo.GeoState ADD Pois int NOT NULL CONSTRAINT DF_GeoState_Pois DEFAULT 0;
+        IF COL_LENGTH(N'dbo.ImportJob', N'PoisTotal') IS NULL ALTER TABLE dbo.ImportJob ADD PoisTotal int NULL;
         """;
 
     public async Task EnsureAsync(CancellationToken ct = default)

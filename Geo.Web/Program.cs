@@ -76,6 +76,34 @@ app.MapGet("/reverse", async (HttpRequest request, Lookup lookup, IOptions<GeoOp
         : Results.Json(result);
 });
 
+// GET /nearby?lat=-22.8947&lon=30.5304&kind=fuel&radius=2000&limit=5 with header X-Api-Key. kind: fuel, toll, tyres, repair, truck_stop.
+app.MapGet("/nearby", async (HttpRequest request, Lookup lookup, IOptions<GeoOptions> options, CancellationToken ct) =>
+{
+    var key = options.Value.ApiKey;
+    if (string.IsNullOrWhiteSpace(key))
+        return Results.Json(new { error = "The API key is not set on the server." }, statusCode: 503);
+    if (!Keys.Match(request.Headers["X-Api-Key"].ToString(), key))
+        return Results.Json(new { error = "Missing or wrong API key." }, statusCode: 401);
+    if (!Coord.TryParse(request.Query["lat"].ToString(), 90, out var lat) || !Coord.TryParse(request.Query["lon"].ToString(), 180, out var lon))
+        return Results.Json(new { error = "Give lat and lon in decimal degrees, for example lat=-22.8947&lon=30.5304." }, statusCode: 400);
+
+    var kind = request.Query["kind"].ToString().Trim().ToLowerInvariant();
+    if (kind.Length == 0) kind = "fuel";
+    if (!Lookup.Kinds.Contains(kind))
+        return Results.Json(new { error = $"kind must be one of: {string.Join(", ", Lookup.Kinds)}." }, statusCode: 400);
+    // radius in metres (default 2000, at most 50000); limit (default 5, at most 20).
+    int radius = 2000, limit = 5;
+    if (request.Query["radius"].Count > 0 && (!int.TryParse(request.Query["radius"].ToString(), out radius) || radius < 1 || radius > 50000))
+        return Results.Json(new { error = "radius is in metres, 1 to 50000." }, statusCode: 400);
+    if (request.Query["limit"].Count > 0 && (!int.TryParse(request.Query["limit"].ToString(), out limit) || limit < 1 || limit > 20))
+        return Results.Json(new { error = "limit is 1 to 20." }, statusCode: 400);
+
+    var result = await lookup.NearbyAsync(lat, lon, kind, radius, limit, ct);
+    return result is null
+        ? Results.Json(new { error = "No points-of-interest data has been imported yet." }, statusCode: 503)
+        : Results.Json(result);
+});
+
 app.MapGet("/import", () => Results.Content(ImportPage.Html, "text/html; charset=utf-8"));
 
 // The import page's buttons: check, start, github, cancel. Header X-Admin-Key.

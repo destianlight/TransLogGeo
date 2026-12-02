@@ -336,3 +336,74 @@ public class TryPointTests(TestApp app) : IClassFixture<TestApp>
         Assert.Contains("Nothing found", none.Str("note"));
     }
 }
+
+public class FuelNearbyTests(TestApp app) : IClassFixture<TestApp>
+{
+    [Fact]
+    public async Task Nearby_needs_key_and_data_then_finds_stations_nearest_first()
+    {
+        // No data yet.
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await app.Api().GetAsync("/nearby?lat=-22.8947&lon=30.5304")).StatusCode);
+
+        TestData.Load(app.Source);
+        await app.Importer.CheckAsync("test", CancellationToken.None);
+        await app.RunAllAsync();
+
+        var status = await app.Importer.StatusAsync(CancellationToken.None);
+        Assert.Equal(6, status.Pois);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await app.Api(null).GetAsync("/nearby?lat=-22.8947&lon=30.5304")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await app.Api().GetAsync("/nearby?lat=abc&lon=30.5")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await app.Api().GetAsync("/nearby?lat=-22.8&lon=30.5&kind=bank")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await app.Api().GetAsync("/nearby?lat=-22.8&lon=30.5&radius=999999")).StatusCode);
+
+        var r = await J.Read(await app.Api().GetAsync("/nearby?lat=-22.894700&lon=30.530412&radius=5000"));
+        Assert.True(r.GetProperty("found").GetBoolean());
+        var items = r.GetProperty("items");
+        Assert.Equal(2, items.GetArrayLength()); // Pretoria is far outside 5 km
+        Assert.Equal("Engen Vondwe", items[0].Str("name"));
+        Assert.Equal("Engen", items[0].Str("brand"));
+        Assert.True(items[0].GetProperty("diesel").GetBoolean());
+        Assert.Equal("Shell", items[1].Str("name"));
+        Assert.False(items[1].GetProperty("diesel").GetBoolean());
+        Assert.True(items[0].GetProperty("metres").GetInt32() < items[1].GetProperty("metres").GetInt32());
+        Assert.Equal("2026-11-27", r.Str("dataDate"));
+
+        // limit and a small radius.
+        var one = await J.Read(await app.Api().GetAsync("/nearby?lat=-22.894700&lon=30.530412&radius=5000&limit=1"));
+        Assert.Equal(1, one.GetProperty("items").GetArrayLength());
+        // Other kinds are asked for by name.
+        foreach (var (kind, name) in new[] { ("toll", "Vondwe Toll Plaza"), ("tyres", "Vondwe Tyres"), ("truck_stop", "Vondwe Truck Stop") })
+        {
+            var k = await J.Read(await app.Api().GetAsync($"/nearby?lat=-22.894700&lon=30.530412&radius=10000&kind={kind}"));
+            Assert.Equal(1, k.GetProperty("items").GetArrayLength());
+            Assert.Equal(name, k.GetProperty("items")[0].Str("name"));
+            Assert.Equal(kind, k.GetProperty("items")[0].Str("kind"));
+        }
+        var none = await J.Read(await app.Api().GetAsync("/nearby?lat=-22.0&lon=29.0&radius=1000"));
+        Assert.False(none.GetProperty("found").GetBoolean());
+    }
+
+}
+
+public class FuelUpgradeTests(TestApp app) : IClassFixture<TestApp>
+{
+    [Fact]
+    public async Task Old_release_without_fuel_stations_still_imports_then_pois_arrive_later()
+    {
+        app.Source.Set("2026-11-27T21:21:21Z", TestData.Roads, TestData.Places, TestData.Areas); // no pois file
+        await app.Importer.CheckAsync("test", CancellationToken.None);
+        await app.RunAllAsync();
+        var s = await app.Importer.StatusAsync(CancellationToken.None);
+        Assert.Equal("Done", s.Job!.Status);
+        Assert.Equal(0, s.Pois);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await app.Api().GetAsync("/nearby?lat=-22.8947&lon=30.5304")).StatusCode);
+
+        // Same OSM date, but the release now has fuel stations: they are still loaded.
+        app.Source.Set("2026-11-27T21:21:21Z", TestData.Roads, TestData.Places, TestData.Areas, TestData.Pois);
+        var note = await app.Importer.CheckAsync("test", CancellationToken.None);
+        Assert.Contains("started", note);
+        await app.RunAllAsync();
+        Assert.Equal(6, (await app.Importer.StatusAsync(CancellationToken.None)).Pois);
+    }
+}

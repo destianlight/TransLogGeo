@@ -19,11 +19,11 @@ public enum StepResult
 public sealed record ImportJob(
     int Id, string Status, string Stage, int RowsDone, int Skipped, int Attempts,
     DateTime? DataDate, string? Region, int? RoadsTotal, int? PlacesTotal, int? AreasTotal,
-    string Reason, DateTime CreatedAt, DateTime UpdatedAt, DateTime? FinishedAt, string? Error);
+    string Reason, DateTime CreatedAt, DateTime UpdatedAt, DateTime? FinishedAt, string? Error, int? PoisTotal = null);
 
 public sealed record GeoState(
     DateTime? DataDate, string? Region, int Roads, int Places, int Areas,
-    DateTime? ImportedAt, DateTime? LastCheckAt, string? LastCheckNote, DateTime? LastDispatchAt);
+    DateTime? ImportedAt, DateTime? LastCheckAt, string? LastCheckNote, DateTime? LastDispatchAt, int Pois = 0);
 
 public sealed record JobView(
     int Id, string Status, string Stage, int RowsDone, int? StageTotal, int Skipped, int Attempts,
@@ -32,12 +32,12 @@ public sealed record JobView(
 public sealed record StatusView(
     bool Ok, string? DataDate, string? Region, int Roads, int Places, int Areas,
     DateTime? ImportedAt, DateTime? LastCheckAt, string? LastCheckNote, DateTime? LastDispatchAt,
-    JobView? Job, string Attribution);
+    JobView? Job, string Attribution, int Pois = 0);
 
 /// <summary>
 /// Imports the places-data release in small batches and keeps track of where it is
 /// (ImportJob row). Lookups use the old tables until the new ones are swapped in.
-/// Stages: download → roads → places → areas → index → swap → done.
+/// Stages: download → roads → places → pois (fuel, toll, tyres, repair, truck stops) → areas → index → swap → done.
 /// </summary>
 public sealed class Importer(
     Db db, Schema schema, IServiceProvider services, IOptions<GeoOptions> options,
@@ -59,6 +59,7 @@ public sealed class Importer(
     private const string DropNewSql = """
         IF OBJECT_ID(N'dbo.GeoRoad_New') IS NOT NULL DROP TABLE dbo.GeoRoad_New;
         IF OBJECT_ID(N'dbo.GeoPlace_New') IS NOT NULL DROP TABLE dbo.GeoPlace_New;
+        IF OBJECT_ID(N'dbo.GeoPoi_New') IS NOT NULL DROP TABLE dbo.GeoPoi_New;
         IF OBJECT_ID(N'dbo.GeoArea_New') IS NOT NULL DROP TABLE dbo.GeoArea_New;
         """;
 
@@ -77,6 +78,14 @@ public sealed class Importer(
             Kind varchar(30) NOT NULL,
             Name nvarchar(300) NOT NULL,
             Shape geography NOT NULL);
+        CREATE TABLE dbo.GeoPoi_New(
+            Id int IDENTITY NOT NULL PRIMARY KEY,
+            OsmId varchar(30) NOT NULL,
+            Kind varchar(30) NOT NULL,
+            Name nvarchar(300) NOT NULL,
+            Brand nvarchar(100) NOT NULL,
+            Diesel bit NOT NULL,
+            Shape geography NOT NULL);
         CREATE TABLE dbo.GeoArea_New(
             Id int IDENTITY NOT NULL PRIMARY KEY,
             OsmId varchar(30) NOT NULL,
@@ -90,14 +99,17 @@ public sealed class Importer(
         BEGIN TRAN;
         IF OBJECT_ID(N'dbo.GeoRoad_Old') IS NOT NULL DROP TABLE dbo.GeoRoad_Old;
         IF OBJECT_ID(N'dbo.GeoPlace_Old') IS NOT NULL DROP TABLE dbo.GeoPlace_Old;
+        IF OBJECT_ID(N'dbo.GeoPoi_Old') IS NOT NULL DROP TABLE dbo.GeoPoi_Old;
         IF OBJECT_ID(N'dbo.GeoArea_Old') IS NOT NULL DROP TABLE dbo.GeoArea_Old;
         IF OBJECT_ID(N'dbo.GeoRoad') IS NOT NULL EXEC sp_rename N'dbo.GeoRoad', N'GeoRoad_Old';
         IF OBJECT_ID(N'dbo.GeoPlace') IS NOT NULL EXEC sp_rename N'dbo.GeoPlace', N'GeoPlace_Old';
+        IF OBJECT_ID(N'dbo.GeoPoi') IS NOT NULL EXEC sp_rename N'dbo.GeoPoi', N'GeoPoi_Old';
         IF OBJECT_ID(N'dbo.GeoArea') IS NOT NULL EXEC sp_rename N'dbo.GeoArea', N'GeoArea_Old';
         EXEC sp_rename N'dbo.GeoRoad_New', N'GeoRoad';
         EXEC sp_rename N'dbo.GeoPlace_New', N'GeoPlace';
+        EXEC sp_rename N'dbo.GeoPoi_New', N'GeoPoi';
         EXEC sp_rename N'dbo.GeoArea_New', N'GeoArea';
-        UPDATE dbo.GeoState SET DataDate = @date, Region = @region, Roads = @roads, Places = @places, Areas = @areas, ImportedAt = @now WHERE Id = 1;
+        UPDATE dbo.GeoState SET DataDate = @date, Region = @region, Roads = @roads, Places = @places, Areas = @areas, Pois = @pois, ImportedAt = @now WHERE Id = 1;
         UPDATE dbo.ImportJob SET Status = 'Done', Stage = 'done', FinishedAt = @now, UpdatedAt = @now, Error = NULL WHERE Id = @id;
         COMMIT;
         """;
@@ -105,6 +117,7 @@ public sealed class Importer(
     private const string DropOldSql = """
         IF OBJECT_ID(N'dbo.GeoRoad_Old') IS NOT NULL DROP TABLE dbo.GeoRoad_Old;
         IF OBJECT_ID(N'dbo.GeoPlace_Old') IS NOT NULL DROP TABLE dbo.GeoPlace_Old;
+        IF OBJECT_ID(N'dbo.GeoPoi_Old') IS NOT NULL DROP TABLE dbo.GeoPoi_Old;
         IF OBJECT_ID(N'dbo.GeoArea_Old') IS NOT NULL DROP TABLE dbo.GeoArea_Old;
         """;
 
@@ -140,7 +153,7 @@ public sealed class Importer(
                 };
             }),
         ["places"] = new Loader(
-            "places.csv.gz", "areas",
+            "places.csv.gz", "pois",
             "CREATE TABLE #raw(OsmId bigint NOT NULL, Kind varchar(30) NOT NULL, Name nvarchar(300) NOT NULL, Lon float NOT NULL, Lat float NOT NULL);",
             "INSERT dbo.GeoPlace_New(OsmId, Kind, Name, Shape) SELECT OsmId, Kind, Name, geography::Point(Lat, Lon, 4326) FROM #raw;",
             "INSERT dbo.GeoPlace_New(OsmId, Kind, Name, Shape) VALUES (@p0, @p1, @p2, geography::Point(@p4, @p3, 4326));",
@@ -154,6 +167,28 @@ public sealed class Importer(
                     if (Math.Abs(y) > 90 || Math.Abs(x) > 180) return null;
                     return [long.Parse(CsvCursor.Field(row, id)), CsvCursor.Cut(CsvCursor.Field(row, kind), 30),
                         CsvCursor.Cut(CsvCursor.Field(row, name), 300), x, y];
+                };
+            }),
+        ["pois"] = new Loader(
+            "pois.csv.gz", "areas",
+            "CREATE TABLE #raw(OsmId varchar(30) NOT NULL, Kind varchar(30) NOT NULL, Name nvarchar(300) NOT NULL, Brand nvarchar(100) NOT NULL, Diesel bit NOT NULL, Lon float NOT NULL, Lat float NOT NULL);",
+            "INSERT dbo.GeoPoi_New(OsmId, Kind, Name, Brand, Diesel, Shape) SELECT OsmId, Kind, Name, Brand, Diesel, geography::Point(Lat, Lon, 4326) FROM #raw;",
+            "INSERT dbo.GeoPoi_New(OsmId, Kind, Name, Brand, Diesel, Shape) VALUES (@p0, @p1, @p2, @p3, @p4, geography::Point(@p6, @p5, 4326));",
+            () => Table(("OsmId", typeof(string)), ("Kind", typeof(string)), ("Name", typeof(string)), ("Brand", typeof(string)),
+                ("Diesel", typeof(bool)), ("Lon", typeof(double)), ("Lat", typeof(double))),
+            cur =>
+            {
+                int id = cur.Col("osm_id"), kind = cur.Col("kind"), name = cur.Col("name"), brand = cur.Col("brand"),
+                    diesel = cur.Col("diesel"), lon = cur.Col("lon"), lat = cur.Col("lat");
+                return row =>
+                {
+                    double x = CsvCursor.Num(CsvCursor.Field(row, lon)), y = CsvCursor.Num(CsvCursor.Field(row, lat));
+                    if (Math.Abs(y) > 90 || Math.Abs(x) > 180) return null;
+                    var n = CsvCursor.Field(row, name);
+                    if (n.Length == 0) return null;
+                    return [CsvCursor.Cut(CsvCursor.Field(row, id), 30), CsvCursor.Cut(CsvCursor.Field(row, kind), 30),
+                        CsvCursor.Cut(n, 300), CsvCursor.Cut(CsvCursor.Field(row, brand), 100),
+                        CsvCursor.Field(row, diesel) == "yes", x, y];
                 };
             }),
         ["areas"] = new Loader(
@@ -186,7 +221,7 @@ public sealed class Importer(
 
     // ---------- reading state ----------
 
-    private const string JobCols = "Id, Status, Stage, RowsDone, Skipped, Attempts, DataDate, Region, RoadsTotal, PlacesTotal, AreasTotal, Reason, CreatedAt, UpdatedAt, FinishedAt, Error";
+    private const string JobCols = "Id, Status, Stage, RowsDone, Skipped, Attempts, DataDate, Region, RoadsTotal, PlacesTotal, AreasTotal, Reason, CreatedAt, UpdatedAt, FinishedAt, Error, PoisTotal";
 
     private static DateTime? D(SqlDataReader r, int i) => r.IsDBNull(i) ? null : DateTime.SpecifyKind(r.GetDateTime(i), DateTimeKind.Utc);
     private static string? S(SqlDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
@@ -199,10 +234,10 @@ public sealed class Importer(
         await schema.EnsureAsync(ct);
         await using var conn = await db.OpenAsync(ct);
         await using var cmd = Db.Command(conn, null,
-            "SELECT DataDate, Region, Roads, Places, Areas, ImportedAt, LastCheckAt, LastCheckNote, LastDispatchAt FROM dbo.GeoState WHERE Id = 1;");
+            "SELECT DataDate, Region, Roads, Places, Areas, ImportedAt, LastCheckAt, LastCheckNote, LastDispatchAt, Pois FROM dbo.GeoState WHERE Id = 1;");
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) return new GeoState(null, null, 0, 0, 0, null, null, null, null);
-        return new GeoState(D(r, 0), S(r, 1), r.GetInt32(2), r.GetInt32(3), r.GetInt32(4), D(r, 5), D(r, 6), S(r, 7), D(r, 8));
+        return new GeoState(D(r, 0), S(r, 1), r.GetInt32(2), r.GetInt32(3), r.GetInt32(4), D(r, 5), D(r, 6), S(r, 7), D(r, 8), r.GetInt32(9));
     }
 
     public async Task<ImportJob?> GetJobAsync(bool runningOnly, CancellationToken ct)
@@ -214,7 +249,7 @@ public sealed class Importer(
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) return null;
         return new ImportJob(r.GetInt32(0), r.GetString(1), r.GetString(2), r.GetInt32(3), r.GetInt32(4), r.GetInt32(5),
-            D(r, 6), S(r, 7), N(r, 8), N(r, 9), N(r, 10), r.GetString(11), D(r, 12)!.Value, D(r, 13)!.Value, D(r, 14), S(r, 15));
+            D(r, 6), S(r, 7), N(r, 8), N(r, 9), N(r, 10), r.GetString(11), D(r, 12)!.Value, D(r, 13)!.Value, D(r, 14), S(r, 15), N(r, 16));
     }
 
     public async Task<StatusView> StatusAsync(CancellationToken ct)
@@ -222,10 +257,10 @@ public sealed class Importer(
         var s = await GetStateAsync(ct);
         var j = await GetJobAsync(false, ct);
         JobView? job = j is null ? null : new JobView(j.Id, j.Status, j.Stage, j.RowsDone,
-            j.Stage switch { "roads" => j.RoadsTotal, "places" => j.PlacesTotal, "areas" => j.AreasTotal, _ => null },
+            j.Stage switch { "roads" => j.RoadsTotal, "places" => j.PlacesTotal, "pois" => j.PoisTotal, "areas" => j.AreasTotal, _ => null },
             j.Skipped, j.Attempts, j.Reason, j.CreatedAt, j.UpdatedAt, j.FinishedAt, j.Error);
         return new StatusView(true, s.DataDate is { } d ? Day(d) : null, s.Region, s.Roads, s.Places, s.Areas,
-            s.ImportedAt, s.LastCheckAt, s.LastCheckNote, s.LastDispatchAt, job, Attribution);
+            s.ImportedAt, s.LastCheckAt, s.LastCheckNote, s.LastDispatchAt, job, Attribution, s.Pois);
     }
 
     // ---------- starting, checking, cancelling ----------
@@ -284,7 +319,8 @@ public sealed class Importer(
 
         if (info is null) { /* note says why */ }
         else if (await GetJobAsync(true, ct) is { } running) note = $"Import #{running.Id} is busy.";
-        else if (state.DataDate is null || info.DataDateUtc > state.DataDate.Value.AddMinutes(1))
+        else if (state.DataDate is null || info.DataDateUtc > state.DataDate.Value.AddMinutes(1)
+                 || (info.Pois > 0 && state.Pois == 0)) // points of interest are new in the release: load them even when the OSM date is the same
         {
             note = $"{await StartAsync(reason, ct, info)} New data of {Day(info.DataDateUtc)}.";
             started = true;
@@ -356,7 +392,8 @@ public sealed class Importer(
                 return job.Stage switch
                 {
                     "download" => await DownloadAsync(job, ct),
-                    "roads" or "places" or "areas" => await LoadBatchAsync(job, Loaders[job.Stage], ct),
+                    "pois" when (job.PoisTotal ?? 0) == 0 => await SkipStageAsync(job, "areas", ct), // an older release has no fuel stations
+                    "roads" or "places" or "pois" or "areas" => await LoadBatchAsync(job, Loaders[job.Stage], ct),
                     "index" => await IndexAsync(job, ct),
                     "swap" => await SwapAsync(job, ct),
                     _ => throw new InvalidOperationException($"Unknown stage '{job.Stage}'."),
@@ -379,19 +416,30 @@ public sealed class Importer(
     {
         var dir = JobDir(job.Id);
         Directory.CreateDirectory(dir);
-        foreach (var file in PlacesInfo.DataFiles.Prepend("info.json"))
+        var infoPath = Path.Combine(dir, "info.json");
+        if (!File.Exists(infoPath)) await Source.DownloadAsync("info.json", infoPath, ct);
+        var info = PlacesInfo.Parse(await File.ReadAllTextAsync(infoPath, ct));
+        // pois.csv.gz only exists in releases built after fuel stations were added.
+        var files = info.Pois > 0 ? PlacesInfo.DataFiles.Append(PlacesInfo.PoisFile) : PlacesInfo.DataFiles;
+        foreach (var file in files)
         {
             var path = Path.Combine(dir, file);
             if (!File.Exists(path)) await Source.DownloadAsync(file, path, ct);
         }
-        var info = PlacesInfo.Parse(await File.ReadAllTextAsync(Path.Combine(dir, "info.json"), ct));
         await db.ExecAsync(CreateNewSql, ct);
         await db.ExecAsync("""
             UPDATE dbo.ImportJob SET Stage = 'roads', RowsDone = 0, Attempts = 0, Error = NULL,
-                DataDate = @date, Region = @region, RoadsTotal = @roads, PlacesTotal = @places, AreasTotal = @areas, UpdatedAt = @now
+                DataDate = @date, Region = @region, RoadsTotal = @roads, PlacesTotal = @places, AreasTotal = @areas, PoisTotal = @pois, UpdatedAt = @now
             WHERE Id = @id AND Status = 'Running';
             """, ct, 120, ("@date", info.DataDateUtc), ("@region", info.Region), ("@roads", info.Roads),
-            ("@places", info.Places), ("@areas", info.Areas), ("@now", Now), ("@id", job.Id));
+            ("@places", info.Places), ("@areas", info.Areas), ("@pois", info.Pois), ("@now", Now), ("@id", job.Id));
+        return StepResult.Moved;
+    }
+
+    private async Task<StepResult> SkipStageAsync(ImportJob job, string next, CancellationToken ct)
+    {
+        await db.ExecAsync("UPDATE dbo.ImportJob SET Stage = @next, RowsDone = 0, Attempts = 0, Error = NULL, UpdatedAt = @now WHERE Id = @id AND Status = 'Running';",
+            ct, 120, ("@next", next), ("@now", Now), ("@id", job.Id));
         return StepResult.Moved;
     }
 
@@ -511,7 +559,7 @@ public sealed class Importer(
 
     private async Task<StepResult> IndexAsync(ImportJob job, CancellationToken ct)
     {
-        foreach (var t in new[] { "GeoRoad_New", "GeoPlace_New", "GeoArea_New" })
+        foreach (var t in new[] { "GeoRoad_New", "GeoPlace_New", "GeoPoi_New", "GeoArea_New" })
             await db.ExecAsync($"""
                 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.{t}') AND name = N'SX_Shape')
                     CREATE SPATIAL INDEX SX_Shape ON dbo.{t}(Shape) USING GEOGRAPHY_AUTO_GRID;
@@ -523,19 +571,19 @@ public sealed class Importer(
 
     private async Task<StepResult> SwapAsync(ImportJob job, CancellationToken ct)
     {
-        int roads, places, areas;
+        int roads, places, pois, areas;
         await using (var conn = await db.OpenAsync(ct))
         await using (var count = Db.Command(conn, null,
-            "SELECT (SELECT COUNT(*) FROM dbo.GeoRoad_New), (SELECT COUNT(*) FROM dbo.GeoPlace_New), (SELECT COUNT(*) FROM dbo.GeoArea_New);", 600))
+            "SELECT (SELECT COUNT(*) FROM dbo.GeoRoad_New), (SELECT COUNT(*) FROM dbo.GeoPlace_New), (SELECT COUNT(*) FROM dbo.GeoPoi_New), (SELECT COUNT(*) FROM dbo.GeoArea_New);", 600))
         await using (var r = await count.ExecuteReaderAsync(ct))
         {
             await r.ReadAsync(ct);
-            (roads, places, areas) = (r.GetInt32(0), r.GetInt32(1), r.GetInt32(2));
+            (roads, places, pois, areas) = (r.GetInt32(0), r.GetInt32(1), r.GetInt32(2), r.GetInt32(3));
         }
 
         await db.ExecAsync(SwapSql, ct, 600, ("@date", job.DataDate), ("@region", job.Region), ("@roads", roads),
-            ("@places", places), ("@areas", areas), ("@now", Now), ("@id", job.Id));
-        log.LogInformation("Import #{Id} done: {Roads} roads, {Places} places, {Areas} areas", job.Id, roads, places, areas);
+            ("@places", places), ("@pois", pois), ("@areas", areas), ("@now", Now), ("@id", job.Id));
+        log.LogInformation("Import #{Id} done: {Roads} roads, {Places} places, {Pois} points of interest, {Areas} areas", job.Id, roads, places, pois, areas);
 
         try { await db.ExecAsync(DropOldSql, ct, 600); }
         catch (SqlException e) { log.LogWarning(e, "Could not drop the old tables (next import drops them)"); }

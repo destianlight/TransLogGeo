@@ -145,14 +145,15 @@ public sealed class FakeSource : IPlacesSource
         await File.WriteAllBytesAsync(path, bytes, ct);
     }
 
-    public void Set(string dataDate, string roads, string places, string areas)
+    public void Set(string dataDate, string roads, string places, string areas, string? pois = null)
     {
         Info = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object>
         {
             ["region"] = "africa/south-africa",
             ["data_date"] = dataDate,
-            ["counts"] = new Dictionary<string, int> { ["roads"] = Count(roads), ["places"] = Count(places), ["areas"] = Count(areas) },
+            ["counts"] = new Dictionary<string, int> { ["roads"] = Count(roads), ["places"] = Count(places), ["areas"] = Count(areas), ["pois"] = pois is null ? 0 : Count(pois) },
         });
+        if (pois is null) Files.Remove("pois.csv.gz"); else Files["pois.csv.gz"] = Gz(pois);
         Files["roads.csv.gz"] = Gz(roads);
         Files["places.csv.gz"] = Gz(places);
         Files["areas.csv.gz"] = Gz(areas);
@@ -202,5 +203,16 @@ public static class TestData
         r6,6,City of Tshwane Metropolitan Municipality,"MULTIPOLYGON(((28 -25.5, 28 -26, 28.5 -26, 28.5 -25.5, 28 -25.5)))"
         """;
 
-    public static void Load(FakeSource source, string date = "2026-11-27T21:21:21Z") => source.Set(date, Roads, Places, Areas);
+    // Two fuel stations near Vondwe (one with diesel, one without) and one in Pretoria, plus a toll plaza, a tyre shop and a truck stop near Vondwe.
+    public const string Pois = """
+        osm_id,kind,name,brand,diesel,lon,lat
+        n10,fuel,Engen Vondwe,Engen,yes,30.531,-22.894
+        w11,fuel,Shell,Shell,,30.545,-22.890
+        n12,fuel,Sasol Pretoria,Sasol,yes,28.19,-25.75
+        n20,toll,Vondwe Toll Plaza,,,30.560,-22.900
+        n21,tyres,Vondwe Tyres,Tiger Wheel & Tyre,,30.525,-22.897
+        w22,truck_stop,Vondwe Truck Stop,,,30.570,-22.880
+        """;
+
+    public static void Load(FakeSource source, string date = "2026-11-27T21:21:21Z") => source.Set(date, Roads, Places, Areas, Pois);
 }

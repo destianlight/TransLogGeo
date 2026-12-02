@@ -9,6 +9,12 @@ public sealed record RoadHit(string Name, string Ref, string Highway, double Met
 
 public sealed record PlaceHit(string Name, string Kind, double Metres);
 
+/// <summary>A point of interest (fuel station, toll plaza, tyre shop, repairer, truck stop) near a point.</summary>
+public sealed record PoiHit(string Id, string Kind, string Name, string Brand, bool Diesel, double Lat, double Lon, int Metres);
+
+/// <summary>The /nearby answer. Items are nearest first.</summary>
+public sealed record NearbyResult(bool Found, string Kind, int RadiusMetres, IReadOnlyList<PoiHit> Items, string? DataDate, string Attribution);
+
 /// <summary>The /reverse answer.</summary>
 public sealed record ReverseResult(
     bool Found,
@@ -144,6 +150,32 @@ public sealed class Lookup(Db db, Importer importer, IOptions<GeoOptions> option
         while (await r.ReadAsync(ct)) areas.Add(new AreaHit(r.GetByte(0), r.GetString(1)));
 
         return AddressRules.Build(road, place, areas, o.ApproximateMetres, Importer.Day(state.DataDate.Value));
+    }
+
+    /// <summary>Point kinds that can be asked for in /nearby.</summary>
+    public static readonly string[] Kinds = ["fuel", "toll", "tyres", "repair", "truck_stop"];
+
+    private const string NearbySql = """
+        DECLARE @p geography = geography::Point(@lat, @lon, 4326);
+        SELECT TOP (@limit) OsmId, Kind, Name, Brand, Diesel, Shape.Lat, Shape.Long, Shape.STDistance(@p) AS Metres
+        FROM dbo.GeoPoi WHERE Kind = @kind AND Shape.STDistance(@p) <= @radius ORDER BY Shape.STDistance(@p);
+        """;
+
+    /// <summary>The nearest points of one kind within the radius. Null when no point data has been imported yet.</summary>
+    public async Task<NearbyResult?> NearbyAsync(double lat, double lon, string kind, int radiusMetres, int limit, CancellationToken ct)
+    {
+        var state = await importer.GetStateAsync(ct);
+        if (state.DataDate is null || state.Pois == 0) return null;
+
+        await using var conn = await db.OpenAsync(ct);
+        await using var cmd = Db.Command(conn, null, NearbySql, 30,
+            ("@lat", lat), ("@lon", lon), ("@kind", kind), ("@radius", (double)radiusMetres), ("@limit", limit));
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        var items = new List<PoiHit>();
+        while (await r.ReadAsync(ct))
+            items.Add(new PoiHit(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetBoolean(4),
+                Math.Round(r.GetDouble(5), 6), Math.Round(r.GetDouble(6), 6), (int)Math.Round(r.GetDouble(7))));
+        return new NearbyResult(items.Count > 0, kind, radiusMetres, items, Importer.Day(state.DataDate.Value), Importer.Attribution);
     }
 }
 

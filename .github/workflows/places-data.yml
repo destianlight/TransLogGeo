@@ -1,6 +1,6 @@
 name: Build places data
 
-# Downloads OSM data from Geofabrik, keeps named roads, places and municipal
+# Downloads OSM data from Geofabrik, keeps named roads, places, points of interest (fuel, toll, tyres, repair, truck stops) and municipal
 # boundaries, and publishes them as the "places-data" release that TransLog Geo imports.
 # TransLog Geo can start this workflow itself every 3 months (GEO_GITHUB_TOKEN).
 # Data: © OpenStreetMap contributors, ODbL 1.0.
@@ -54,11 +54,12 @@ jobs:
           echo "PBF=work/$name" >> "$GITHUB_ENV"
           ls -la work
 
-      - name: Filter roads, places and boundaries
+      - name: Filter roads, places, points of interest and boundaries
         run: |
           date=$(osmium fileinfo -g header.option.osmosis_replication_timestamp "$PBF" || true)
           echo "DATA_DATE=$date" >> "$GITHUB_ENV"
-          osmium tags-filter "$PBF" w/highway n/place r/boundary=administrative w/boundary=administrative \
+          osmium tags-filter "$PBF" w/highway n/place r/boundary=administrative w/boundary=administrative nwr/amenity=fuel,truck_stop nwr/barrier=toll_booth n/highway=toll_gantry \
+            nwr/shop=tyres,car_repair,truck_repair,truck nwr/highway=services,rest_area \
             -o work/filtered.osm.pbf --overwrite
           ls -la work
 
@@ -83,8 +84,8 @@ jobs:
           if ! gh release view places-data --repo "$repo" > /dev/null 2>&1; then
             gh release create places-data --repo "$repo" --latest=false \
               --title "Places data (OpenStreetMap)" \
-              --notes "Roads, places and municipal boundaries for TransLog Geo address lookups. © OpenStreetMap contributors. Licensed under the Open Database License 1.0: https://opendatacommons.org/licenses/odbl/"
+              --notes "Roads, places, points of interest (fuel, toll, tyres, repair, truck stops) and municipal boundaries for TransLog Geo. © OpenStreetMap contributors. Licensed under the Open Database License 1.0: https://opendatacommons.org/licenses/odbl/"
           fi
           gh release upload places-data --repo "$repo" --clobber \
-            out/roads.csv.gz out/places.csv.gz out/areas.csv.gz out/info.json
+            out/roads.csv.gz out/places.csv.gz out/areas.csv.gz out/pois.csv.gz out/info.json
           echo "Published: https://github.com/$repo/releases/tag/places-data" >> "$GITHUB_STEP_SUMMARY"

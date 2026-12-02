@@ -104,7 +104,8 @@ public sealed class TestApp : WebApplicationFactory<Program>, IAsyncLifetime
         await using var conn = new SqlConnection(ConnectionString);
         await conn.OpenAsync();
         await using var cmd = new SqlCommand(sql, conn);
-        return await cmd.ExecuteScalarAsync();
+        var value = await cmd.ExecuteScalarAsync();
+        return value is DBNull ? null : value; // SQL NULL (for example OBJECT_ID of a missing table) is null
     }
 }
 
